@@ -1,0 +1,219 @@
+{
+  "name": "Closed-Lost Win-Back: CRM + Clay signals to Slack AE brief",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Closed-Lost Win-Back (CRM + Clay + Slack)\n\n**Setup in 30 seconds**\n1. Add a **Header Auth** credential named `CRM API Key` to both CRM nodes (HubSpot: `Authorization: Bearer <token>`).\n2. In **Fetch Closed-Lost Deals**, set the URL for your CRM. Defaults to HubSpot deal search.\n3. In **Send Accounts to Clay**, paste your Clay table webhook URL.\n4. In **Pull CRM Loss Note**, set the deal lookup URL for your CRM.\n5. Connect **Slack** credentials and pick the channel (default `#winback-alerts`).\n6. In Clay, enrich the accounts, watch for a new VP / C-level sales or RevOps hire or a tech-stack swap, and POST matching rows to this workflow's **Clay Signal Received** production URL.\n\nFull guide: README in this folder. Published by @RevGap.",
+        "height": 420,
+        "width": 520,
+        "color": 5
+      },
+      "id": "7b1e2c40-5a6d-4f8e-9c21-000000000001",
+      "name": "Sticky: Setup in 30 seconds",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-460, -420]
+    },
+    {
+      "parameters": {
+        "content": "### Branch A: Load closed-lost deals into Clay\nRuns weekly (Monday 8 AM). Pulls deals lost more than 60 days ago, cleans them up, and sends each one to your Clay table webhook so Clay can watch them for signals.",
+        "height": 140,
+        "width": 900,
+        "color": 4
+      },
+      "id": "7b1e2c40-5a6d-4f8e-9c21-000000000002",
+      "name": "Sticky: Branch A",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [40, -300]
+    },
+    {
+      "parameters": {
+        "content": "### Branch B: Clay signal to AE brief\nClay calls this webhook when a watched account shows a new VP / C-level sales or RevOps hire or a tech-stack swap. The workflow pulls the loss reason and last note from the CRM, builds a short brief with a 2-line opener, and posts it to Slack. Nothing is sent to the prospect automatically.",
+        "height": 150,
+        "width": 1100,
+        "color": 6
+      },
+      "id": "7b1e2c40-5a6d-4f8e-9c21-000000000003",
+      "name": "Sticky: Branch B",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [40, 180]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "weeksInterval": 1,
+              "triggerAtDay": [1],
+              "triggerAtHour": 8,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "7b1e2c40-5a6d-4f8e-9c21-000000000010",
+      "name": "Weekly Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [60, -140]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/deals/search",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"filterGroups\": [\n    {\n      \"filters\": [\n        { \"propertyName\": \"dealstage\", \"operator\": \"EQ\", \"value\": \"closedlost\" },\n        { \"propertyName\": \"closedate\", \"operator\": \"LT\", \"value\": \"{{ $now.minus({ days: 60 }).toMillis() }}\" }\n      ]\n    }\n  ],\n  \"properties\": [\"dealname\", \"closedate\", \"closed_lost_reason\", \"hubspot_owner_id\", \"amount\"],\n  \"limit\": 100\n}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "7b1e2c40-5a6d-4f8e-9c21-000000000011",
+      "name": "Fetch Closed-Lost Deals",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [280, -140],
+      "notes": "HubSpot default. Close: GET https://api.close.com/api/v1/lead/?query=... or opportunity search with status_type=lost. Salesforce: GET /services/data/v60.0/query?q=SELECT Id,Name,CloseDate,Loss_Reason__c FROM Opportunity WHERE IsClosed=true AND IsWon=false AND CloseDate < LAST_N_DAYS:60. Adjust Normalize node field names if needed.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "// Turn the CRM response into one clean item per closed-lost deal.\n// Handles HubSpot (results), Close (data), Salesforce (records), or a plain array.\nconst out = [];\nfor (const item of $input.all()) {\n  const body = item.json.body ?? item.json;\n  const rows = Array.isArray(body) ? body\n    : body.results ?? body.data ?? body.records ?? body.deals ?? [];\n  for (const r of rows) {\n    const p = r.properties ?? r;\n    const account = p.dealname ?? p.name ?? p.display_name ?? p.Name ?? r.name ?? 'Unknown account';\n    const domain = p.domain ?? p.company_domain ?? p.url ?? r.domain ?? '';\n    const dealId = r.id ?? p.id ?? p.hs_object_id ?? p.Id ?? '';\n    const lossReason = p.closed_lost_reason ?? p.loss_reason ?? p.Loss_Reason__c ?? '';\n    const closedAt = p.closedate ?? p.date_lost ?? p.CloseDate ?? '';\n    const ownerId = p.hubspot_owner_id ?? p.user_id ?? p.OwnerId ?? '';\n    if (!dealId) continue;\n    out.push({ json: { account, domain, deal_id: String(dealId), loss_reason: lossReason, closed_at: closedAt, owner_id: ownerId } });\n  }\n}\nreturn out;"
+      },
+      "id": "7b1e2c40-5a6d-4f8e-9c21-000000000012",
+      "name": "Normalize Deals",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, -140]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.clay.com/v3/sources/webhook/REPLACE_WITH_YOUR_CLAY_TABLE_WEBHOOK_ID",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"account\": {{ JSON.stringify($json.account) }},\n  \"domain\": {{ JSON.stringify($json.domain) }},\n  \"deal_id\": {{ JSON.stringify($json.deal_id) }},\n  \"loss_reason\": {{ JSON.stringify($json.loss_reason) }},\n  \"closed_at\": {{ JSON.stringify($json.closed_at) }},\n  \"owner_id\": {{ JSON.stringify($json.owner_id) }}\n}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 500
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "7b1e2c40-5a6d-4f8e-9c21-000000000013",
+      "name": "Send Accounts to Clay",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [720, -140],
+      "notes": "Paste the webhook URL from your Clay table (Sources > Webhook)."
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "revgap-closed-lost-signal",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "7b1e2c40-5a6d-4f8e-9c21-000000000014",
+      "name": "Clay Signal Received",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [60, 380],
+      "webhookId": "3f0c9a52-8d41-4c7b-b2e6-1a9d5e7c0b31",
+      "notes": "Point Clay's HTTP API column or table webhook action at this node's Production URL. Expected body: account_name, domain, deal_id, signal_type (new_vp_hire | tech_stack_swap), signal_detail, signal_date."
+    },
+    {
+      "parameters": {
+        "url": "=https://api.hubapi.com/crm/v3/objects/deals/{{ $json.body?.deal_id ?? $json.deal_id }}?properties=dealname,closedate,closed_lost_reason,notes_last_updated,hubspot_owner_id",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "7b1e2c40-5a6d-4f8e-9c21-000000000015",
+      "name": "Pull CRM Loss Note",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [300, 380],
+      "notes": "HubSpot default. Close: https://api.close.com/api/v1/opportunity/<id>/. Salesforce: /services/data/v60.0/sobjects/Opportunity/<id>. Needs deal_id in the Clay payload."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build the AE win-back brief from the Clay signal and the CRM loss note.\nconst results = [];\nconst clayItems = $('Clay Signal Received').all();\n$input.all().forEach((item, i) => {\n  const crmRaw = item.json.body ?? item.json;\n  const crm = crmRaw.properties ?? crmRaw.data ?? crmRaw;\n  const clay = (clayItems[i] ?? clayItems[0] ?? { json: {} }).json;\n  const sig = clay.body ?? clay;\n\n  const account = sig.account_name ?? sig.company ?? crm.dealname ?? crm.name ?? crm.Name ?? 'Unknown account';\n  const domain = sig.domain ?? sig.company_domain ?? crm.domain ?? '';\n  const dealId = sig.deal_id ?? crm.id ?? crm.Id ?? '';\n  const signalType = String(sig.signal_type ?? sig.signal ?? 'unknown').toLowerCase();\n  const signalDetail = sig.signal_detail ?? sig.detail ?? sig.description ?? 'No detail provided by Clay';\n  const signalDate = sig.signal_date ?? sig.detected_at ?? '';\n  const lossReason = crm.closed_lost_reason ?? crm.loss_reason ?? crm.Loss_Reason__c ?? sig.loss_reason ?? 'No loss reason recorded in the CRM';\n  const lastNote = crm.last_note ?? crm.notes_last_updated ?? crm.Description ?? sig.last_deal_note ?? '';\n  const closedAt = crm.closedate ?? crm.date_lost ?? crm.CloseDate ?? '';\n  const owner = sig.ae_name ?? crm.owner_name ?? '';\n  const crmLink = sig.crm_link ?? '';\n\n  const signalLabel = signalType.includes('hire') || signalType.includes('vp') || signalType.includes('leader')\n    ? 'New sales or RevOps leader hired'\n    : signalType.includes('tech') || signalType.includes('tool') || signalType.includes('stack')\n      ? 'Tool or tech-stack change'\n      : signalType;\n\n  let opener;\n  if (signalLabel === 'New sales or RevOps leader hired') {\n    opener = 'Congrats on the new role. We talked a while back and the timing was not right then.\\nWith a new leader setting priorities, is [ORIGINAL PROBLEM] worth a fresh look this quarter?';\n  } else if (signalLabel === 'Tool or tech-stack change') {\n    opener = 'Saw the team is changing up its stack. When we last spoke, the setup was not the right fit.\\nIf [ORIGINAL PROBLEM] is back on the list with the new tools, happy to show what changed on our side in 15 minutes.';\n  } else {\n    opener = 'Reaching out because something changed on your side: ' + signalDetail + '.\\nWhen we last talked, the timing was not right. Worth a short call to see if that has changed?';\n  }\n\n  const lines = [\n    '*Win-back signal: ' + account + '*',\n    '*Signal:* ' + signalLabel + (signalDate ? ' (' + signalDate + ')' : ''),\n    '*Detail:* ' + signalDetail,\n    '*Closed lost:* ' + (closedAt ? String(closedAt).slice(0, 10) + '. ' : '') + 'Reason: ' + lossReason,\n  ];\n  if (lastNote) lines.push('*Last deal note:* ' + String(lastNote).slice(0, 500));\n  if (owner) lines.push('*AE:* ' + owner);\n  lines.push('*Suggested opener:*\\n>' + opener.replace(/\\n/g, '\\n>'));\n  if (crmLink) lines.push('<' + crmLink + '|Open deal in CRM>');\n  else if (dealId) lines.push('_CRM deal ID: ' + dealId + '_');\n\n  results.push({ json: {\n    account, domain, deal_id: dealId, signal_type: signalType, signal_label: signalLabel,\n    signal_detail: signalDetail, loss_reason: lossReason, last_deal_note: lastNote,\n    opener_angle: opener, slack_text: lines.join('\\n'),\n  } });\n});\nreturn results;"
+      },
+      "id": "7b1e2c40-5a6d-4f8e-9c21-000000000016",
+      "name": "Assemble AE Win-Back Brief",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [540, 380]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "winback-alerts",
+          "mode": "name"
+        },
+        "text": "={{ $json.slack_text }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false,
+          "mrkdwn": true
+        }
+      },
+      "id": "7b1e2c40-5a6d-4f8e-9c21-000000000017",
+      "name": "Post Brief to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [780, 380],
+      "notes": "Posts to #winback-alerts. To DM the AE instead, switch the channel selector to 'User' and set the AE's Slack user ID."
+    }
+  ],
+  "connections": {
+    "Weekly Schedule": {
+      "main": [[{"node": "Fetch Closed-Lost Deals", "type": "main", "index": 0}]]
+    },
+    "Fetch Closed-Lost Deals": {
+      "main": [[{"node": "Normalize Deals", "type": "main", "index": 0}]]
+    },
+    "Normalize Deals": {
+      "main": [[{"node": "Send Accounts to Clay", "type": "main", "index": 0}]]
+    },
+    "Clay Signal Received": {
+      "main": [[{"node": "Pull CRM Loss Note", "type": "main", "index": 0}]]
+    },
+    "Pull CRM Loss Note": {
+      "main": [[{"node": "Assemble AE Win-Back Brief", "type": "main", "index": 0}]]
+    },
+    "Assemble AE Win-Back Brief": {
+      "main": [[{"node": "Post Brief to Slack", "type": "main", "index": 0}]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
